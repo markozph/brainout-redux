@@ -16,23 +16,25 @@ class SignalChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "signal.json"
             valid = dict(protocol=PROTOCOL, session="a"*32, created=time.time(),
-                         type="offer", sdp="m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n")
+                         type="offer", test_mode="no-vpn", sdp="m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n")
             write_json(path, valid)
             self.assertEqual(read_signal(path, "offer")["session"], "a"*32)
             with self.assertRaises(ValueError):
                 read_signal(path, "offer", "b"*32)
-            for changes in (dict(created=time.time()-1000), dict(type="answer"),
+            with self.assertRaises(ValueError):
+                read_signal(path, "offer", test_mode="vpn")
+            for changes in (dict(test_mode="unknown"), dict(created=time.time()-1000), dict(type="answer"),
                             dict(sdp=valid["sdp"]+"a=candidate:1 1 udp 1 1.2.3.4 1234 typ relay\r\n")):
                 write_json(path, dict(valid, **changes))
                 with self.assertRaises(ValueError):
                     read_signal(path, "offer")
 
 
-def integration(folder, stun):
+def integration(folder, stun, mode):
     folder = Path(folder).resolve()
     folder.mkdir(parents=True, exist_ok=False)
     script = Path(__file__).with_name("direct_probe.py")
-    common = ["--offer", str(folder/"offer.json"), "--answer", str(folder/"answer.json"), "--wait", "60"]
+    common = ["--offer", str(folder/"offer.json"), "--answer", str(folder/"answer.json"), "--wait", "60", "--test-mode", mode]
     if not stun:
         common += ["--no-stun"]
     processes = []
@@ -56,6 +58,7 @@ def integration(folder, stun):
         for role in ("host", "join"):
             report = json.loads((folder/(role+"-report.json")).read_text(encoding="utf-8"))
             assert report["passed"], report
+            assert report["test_mode"] == mode and report["role"] == role, report
             assert report["reliable"]["received"] == 80, report
             assert report["echoed_bytes"] > 1_000_000, report
             print(role, json.dumps(report, ensure_ascii=False))
@@ -72,9 +75,10 @@ def integration(folder, stun):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
+    parser.add_argument("--test-mode", choices=("no-vpn", "vpn"), default="no-vpn")
     parser.add_argument("--stun", action="store_true")
     args = parser.parse_args()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(SignalChecks)
     if not unittest.TextTestRunner().run(suite).wasSuccessful():
         sys.exit(1)
-    integration(args.output, args.stun)
+    integration(args.output, args.stun, args.test_mode)

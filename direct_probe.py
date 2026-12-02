@@ -12,7 +12,7 @@ import time
 
 from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
 
-PROTOCOL = "brainout-direct-probe/1"
+PROTOCOL = "brainout-direct-probe/2"
 STUN = "stun:stun.cloudflare.com:3478"
 MAX_SIGNAL = 64 * 1024
 
@@ -25,7 +25,7 @@ def write_json(path, value):
     temp.replace(path)
 
 
-def read_signal(path, kind, session=None):
+def read_signal(path, kind, session=None, test_mode=None):
     path = Path(path)
     if path.stat().st_size > MAX_SIGNAL:
         raise ValueError("Файл подключения слишком большой")
@@ -38,6 +38,8 @@ def read_signal(path, kind, session=None):
         raise ValueError("Ответ относится к другому запуску. Нужен свежий файл")
     if not isinstance(data.get("created"), (int, float)) or not 0 <= time.time() - data["created"] <= 900:
         raise ValueError("Файл устарел или часы компьютеров отличаются. Создайте новый сеанс")
+    if data.get("test_mode") not in ("no-vpn", "vpn") or (test_mode and data["test_mode"] != test_mode):
+        raise ValueError("Вы выбрали разные тесты. Оба выберите «Без VPN» или оба «С VPN»")
     sdp = data.get("sdp", "")
     if not isinstance(sdp, str) or len(sdp) > MAX_SIGNAL or "m=application" not in sdp:
         raise ValueError("Нет канала данных")
@@ -56,7 +58,9 @@ async def wait_file(path, timeout):
 
 
 class Probe:
-    def __init__(self, no_stun=False):
+    def __init__(self, no_stun=False, test_mode="no-vpn"):
+        self.test_mode = test_mode
+        self.was_connected = False
         self.pc = RTCPeerConnection(RTCConfiguration(
             iceServers=[] if no_stun else [RTCIceServer(urls=STUN)]))
         self.channels = {}
@@ -69,6 +73,8 @@ class Probe:
         @self.pc.on("connectionstatechange")
         def state():
             print("Соединение:", self.pc.connectionState, flush=True)
+            if self.pc.connectionState == "connected":
+                self.was_connected = True
             if self.pc.connectionState in ("failed", "closed"):
                 self.disconnected.set()
 
@@ -108,7 +114,7 @@ class Probe:
         await asyncio.wait_for(self.pc.setLocalDescription(description), 20)
         local = self.pc.localDescription
         write_json(path, dict(protocol=PROTOCOL, session=session, created=time.time(),
-                              type=local.type, sdp=local.sdp))
+                              type=local.type, sdp=local.sdp, test_mode=self.test_mode))
         kinds = [line.split(" typ ")[-1].split()[0] for line in local.sdp.splitlines()
                  if line.startswith("a=candidate:")]
         print("Найдены пути:", ", ".join(sorted(set(kinds))) or "нет", flush=True)
@@ -175,7 +181,7 @@ class Probe:
 
 
 async def main_async(args):
-    probe = Probe(args.no_stun)
+    probe = Probe(args.no_stun, args.test_mode)
     report = dict(passed=False, scope="connectivity-only-not-gameplay")
     try:
         if args.role == "host":
@@ -188,9 +194,9 @@ async def main_async(args):
             print("Отправь другу файл:", str(Path(args.offer).resolve()), flush=True)
             print("Его answer.json положи сюда:", str(Path(args.answer).resolve()), flush=True)
             await wait_file(args.answer, args.wait)
-            await probe.remote(read_signal(args.answer, "answer", session))
+            await probe.remote(read_signal(args.answer, "answer", session, args.test_mode))
         else:
-            offer = read_signal(args.offer, "offer")
+            offer = read_signal(args.offer, "offer", test_mode=args.test_mode)
             if Path(args.answer).exists():
                 raise ValueError("Файл ответа уже существует. Выберите новую папку для ответа")
             await probe.remote(offer)
@@ -202,11 +208,12 @@ async def main_async(args):
             r = report[name]
             print(f"{name}: {r['received']}/{r['sent']}, пинг {r['rtt_median_ms']} мс", flush=True)
     except (TimeoutError, ValueError, OSError, ConnectionError) as exc:
-        report["connected"] = probe.pc.connectionState == "connected"
+        report["connected"] = probe.was_connected
         report["error"] = str(exc)
         print("ТЕСТ НЕ ПРОЙДЕН:", str(exc), flush=True)
     finally:
         await probe.pc.close()
+        report.update(test_mode=args.test_mode, role=args.role, network_mode_source="user-selected-not-automatically-verified")
         write_json(args.report, report)
     return 0 if report["passed"] else 1
 
@@ -220,6 +227,7 @@ def main():
     parser.add_argument("--answer", default="answer.json")
     parser.add_argument("--report", default="report.json")
     parser.add_argument("--wait", type=int, default=600)
+    parser.add_argument("--test-mode", choices=("no-vpn", "vpn"), default="no-vpn")
     parser.add_argument("--no-stun", action="store_true", help="Только для локальной проверки")
     args = parser.parse_args()
     try:
