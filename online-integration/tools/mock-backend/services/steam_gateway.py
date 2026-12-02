@@ -94,6 +94,11 @@ def control(app, peer, method, path, args, token):
         raise HttpError(403)
     app.interface.host = "127.0.0.1"
     username = "steam:" + str(peer)
+    from .server_lobby import get
+    lobby = get(app.hub)
+    record = app.storage.get("credentials", "anonymous:" + username) or {}
+    if record.get("account") and lobby.blocked(str(record["account"])):
+        raise HttpError(403)
     if path == "/hub/info" and method == "GET":
         info = app.hub.info()
         if not info:
@@ -126,7 +131,7 @@ def control(app, peer, method, path, args, token):
     if method == "POST" and (path == "/game/join/brainout/lobby" or re.fullmatch(r"/game/room/brainout/[0-9]+/join", path)):
         ctx.args.clear()
         return game.handle(ctx, parts[1:])
-    hub_methods = {"state": "GET", "maps": "GET", "zone": "POST", "radio": method, "leave": "POST"}
+    hub_methods = {"state": "GET", "maps": "GET", "zone": "POST", "radio": method, "leave": "POST", "server": method}
     if len(parts) == 2 and parts[0] == "hub" and hub_methods.get(parts[1]) == method:
         return app.hub.dispatch(ctx, parts[1])
     raise HttpError(403)

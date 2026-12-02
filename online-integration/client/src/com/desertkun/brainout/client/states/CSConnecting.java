@@ -40,6 +40,7 @@ public class CSConnecting extends ControllerState
             @Override
             public void failed()
             {
+                if(getController().getState()!=CSConnecting.this)return;
                 if (onConnectionFailed != null)
                 {
                     onConnectionFailed.run();
@@ -60,6 +61,7 @@ public class CSConnecting extends ControllerState
 
     public void connected()
     {
+        if(getController().getState()!=this)return;
         switchTo(new CSConnected(key, reconnect));
     }
 

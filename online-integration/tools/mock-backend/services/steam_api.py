@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 APP_ID = 578310
-PROTOCOL = b"brainout-redux-steam-game-1"
+PROTOCOL = b"brainout-redux-steam-game-2"
 CHANNEL = 57832
 U64, U32, I32, PTR = C.c_uint64, C.c_uint32, C.c_int32, C.c_void_p
 
@@ -71,6 +71,9 @@ class Steam:
         self.failures = []
         self.failed_peers = []
         self.allowed = set()
+        self.allow_probes = False
+        self.probe_window = 0
+        self.probe_count = 0
         self._bind()
         if not self.init():
             raise SteamError("Steam не инициализировался. Откройте Steam на своём аккаунте; BRAIN / OUT должна быть в библиотеке.")
@@ -118,6 +121,7 @@ class Steam:
         self.complete = f("SteamAPI_ISteamUtils_IsAPICallCompleted", C.c_bool, PTR, U64, C.POINTER(C.c_bool))
         self.result = f("SteamAPI_ISteamUtils_GetAPICallResult", C.c_bool, PTR, U64, PTR, I32, I32, C.POINTER(C.c_bool))
         self.create = f("SteamAPI_ISteamMatchmaking_CreateLobby", U64, PTR, I32, I32)
+        self.member_limit = f("SteamAPI_ISteamMatchmaking_SetLobbyMemberLimit", C.c_bool, PTR, U64, I32)
         self.join = f("SteamAPI_ISteamMatchmaking_JoinLobby", U64, PTR, U64)
         self.leave = f("SteamAPI_ISteamMatchmaking_LeaveLobby", None, PTR, U64)
         self.set_data = f("SteamAPI_ISteamMatchmaking_SetLobbyData", C.c_bool, PTR, U64, C.c_char_p, C.c_char_p)
@@ -147,7 +151,12 @@ class Steam:
             try:
                 if cb.kind == 1251 and cb.size >= C.sizeof(Identity):
                     who = Identity.from_buffer_copy(C.string_at(cb.data, C.sizeof(Identity)))
-                    if who.steam_id() in self.members() or who.steam_id() in self.allowed:
+                    now = time.monotonic()
+                    if now - self.probe_window > 10:
+                        self.probe_window, self.probe_count = now, 0
+                    public_probe = self.allow_probes and self.probe_count < 64
+                    if who.steam_id() in self.members() or who.steam_id() in self.allowed or public_probe:
+                        if public_probe: self.probe_count += 1
                         self.accept(self.net, C.byref(who))
                     else:
                         self.close_peer(self.net, C.byref(who))
@@ -188,6 +197,14 @@ class Steam:
             if not self.set_data(self.mm, self.lobby, key, value):
                 raise SteamError("Не удалось записать настройки комнаты.")
         return self.lobby
+
+    def probes(self, peers, hosting):
+        self.allowed = set(peers[:50])
+        self.allow_probes = bool(hosting)
+
+    def capacity(self, limit):
+        if not self.member_limit(self.mm, self.lobby, limit):
+            raise SteamError("Steam не принял лимит игроков.")
 
     def join_room(self, lobby):
         r = self.wait(self.join(self.mm, int(lobby)), 504, LobbyEnter)

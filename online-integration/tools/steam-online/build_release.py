@@ -7,7 +7,7 @@ import shutil
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = 'v1.2.1'
+VERSION = 'v1.2.2'
 OUT = ROOT/('build/release-'+VERSION)
 BASE = ROOT/'build/release-v0.1/BrainOut-v0.1-Windows.zip'
 LIVE = ROOT.parent/'BrainOut-dev'
@@ -91,5 +91,12 @@ def archive():
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
     p.add_argument('--archive', action='store_true')
+    p.add_argument('--source', type=Path, help='Actual current installed game; required when staging')
+    p.add_argument('--version', default=VERSION)
     args = p.parse_args()
+    VERSION=args.version
+    OUT=ROOT/('build/release-'+VERSION)
+    GAME=OUT/'game'
+    if not args.archive and args.source is None:p.error('--source must point to the current installed game')
+    if args.source:LIVE=args.source.resolve()
     archive() if args.archive else stage()

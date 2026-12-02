@@ -30,6 +30,12 @@ class FakeSteam:
     def pump(self):
         pass
 
+    def probes(self, peers, hosting):
+        pass
+
+    def capacity(self, limit):
+        pass
+
     def create_room(self, session, name, **kwargs):
         with self.world.lock:
             self.lobby = self.world.next_room

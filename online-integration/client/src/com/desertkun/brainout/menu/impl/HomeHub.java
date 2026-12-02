@@ -23,6 +23,14 @@ public final class HomeHub {
     private static final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread t=new Thread(r,"hub-control"); t.setDaemon(true); return t;
     });
+    private static final ExecutorService travel = Executors.newSingleThreadExecutor(r -> {
+        Thread t=new Thread(r,"hub-travel");t.setDaemon(true);return t;
+    });
+    private static final ExecutorService watchdog = Executors.newSingleThreadExecutor(r -> {
+        Thread t=new Thread(r,"hub-connection");t.setDaemon(true);return t;
+    });
+    private static long nextConnectionCheck;
+    private static boolean connectionChecking;
     private static boolean waiting, polling, leaving;
     private static long nextPoll, lastSuccess=System.currentTimeMillis();
     private static String lastTarget="";
@@ -47,6 +55,7 @@ public final class HomeHub {
         HttpURLConnection c=(HttpURLConnection)new URL("http://"+ENDPOINT+"/hub/"+action).openConnection(Proxy.NO_PROXY);
         try {
             c.setConnectTimeout(1800); c.setReadTimeout(action.startsWith("steam-") ? 35000 : "radio-resolve".equals(action) ? 330000 : "leave".equals(action) ? 1500 : body==null ? (STEAM ? 25000 : 3500) : 100000);
+            if (action.equals("connection")) {c.setConnectTimeout(800);c.setReadTimeout(800);}
             c.setRequestProperty("X-Token",token);
             if(System.getenv("BRAINOUT_OWNER_KEY") != null) c.setRequestProperty("X-Hub-Key",System.getenv("BRAINOUT_OWNER_KEY"));
             if(body!=null) {
@@ -69,6 +78,7 @@ public final class HomeHub {
     }
 
     public static void tick() {
+        watchConnection();
         if(ENDPOINT==null || leaving || polling || waiting || System.currentTimeMillis()<nextPoll) return;
         String credential=token();
         if(credential.isEmpty())return;
@@ -83,6 +93,7 @@ public final class HomeHub {
                 Gdx.app.postRunnable(() -> {
                     if (epoch != generation) return;
                     polling=false; lastSuccess=System.currentTimeMillis();
+                    if (state.optBoolean("disconnected") && !OWNER) { changeHost("home"); return; }
                     HubRadio.accept(state.optJSONObject("radio"),radioTravel);
                     MATCH_RUNNING=state.optBoolean("running",false);
                     AWAY_FROM_MATCH=state.optBoolean("away",false);
@@ -105,18 +116,39 @@ public final class HomeHub {
         });
     }
 
+    private static void watchConnection() {
+        if(ENDPOINT==null||OWNER||!STEAM||leaving||connectionChecking||System.currentTimeMillis()<nextConnectionCheck)return;
+        nextConnectionCheck=System.currentTimeMillis()+500;connectionChecking=true;
+        int epoch=generation;String credential=token();
+        watchdog.execute(()->{
+            try {
+                JSONObject state=request("connection",null,credential);
+                Gdx.app.postRunnable(()->{connectionChecking=false;if(epoch!=generation)return;
+                    if(state.optBoolean("disconnected")) {waiting=false;changeHost("home");}
+                });
+            } catch(Exception ignored) {Gdx.app.postRunnable(()->connectionChecking=false);}
+        });
+    }
+    public static boolean isChangingHub(){return leaving;}
+
     public static void query(String action,JSONObject body,Consumer<JSONObject> done) {
-        if(waiting||leaving)return;
+        query(action, body, done, null);
+    }
+    public static boolean query(String action,JSONObject body,Consumer<JSONObject> done,Consumer<String> failed) {
+        if(waiting||leaving)return false;
         waiting=true; String credential=token();
+        int epoch=generation;
         worker.execute(() -> {
             try {
                 JSONObject result=request(action,body,credential);
-                Gdx.app.postRunnable(() -> {waiting=false;nextPoll=0;if(done!=null)done.accept(result);});
+                Gdx.app.postRunnable(() -> {if(epoch!=generation)return;waiting=false;nextPoll=0;if(done!=null)done.accept(result);});
             } catch(Exception e) {
-                Gdx.app.postRunnable(() -> {waiting=false;Menu m=BrainOutClient.getInstance().topState().topMenu();
+                Gdx.app.postRunnable(() -> {if(epoch!=generation)return;waiting=false;Menu m=BrainOutClient.getInstance().topState().topMenu();
+                    if(failed!=null){failed.accept(e.getMessage());return;}
                     if(m!=null)m.pushMenu(new AlertPopup("Ошибка соединения с хабом: "+e.getMessage()));});
             }
         });
+        return true;
     }
     public static void openMatch(Menu menu, Runnable open) {
         if (OWNER) open.run();
@@ -147,14 +179,15 @@ public final class HomeHub {
         if (top != null) top.pushMenu(popup); else gs.pushMenu(popup);
     }
     public static void changeHost(String endpoint) {
-        if (leaving || waiting) return;
         boolean home = "home".equals(endpoint);
+        if (leaving || waiting && !home) return;
+        if(home)waiting=false;
         if (home && OWNER) return;
         leaving = true;
         generation++;
         polling = false;
         String localToken = token();
-        Runnable switchRoom = () -> worker.execute(() -> {
+        Runnable switchRoom = () -> travel.execute(() -> {
             boolean detached = false;
             try {
                 JSONObject result = null;

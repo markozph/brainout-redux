@@ -80,7 +80,17 @@ class Hub:
                 return None
             return {"protocol": "brainout-hub-10", "id": self.uid, "name": self.name,
                     "match": bool(in_match),
-                    "players": (sum(1 for a in self.members if self.seen.get(a, 0) > time.monotonic() - 12) if in_match else sum(1 for a in self.seen if self.in_lobby(a))), "port": self.app.hub_port}
+                    "players": sum(t > time.monotonic() - 12 for t in self.seen.values()),
+                    "port": self.app.hub_port, **self.server_info(in_match)}
+
+    def server_info(self, running):
+        from .server_lobby import get
+        lobby = get(self)
+        settings = lobby.settings
+        current = dict(self.match.settings, **lobby.activity(self.match)) if running else {}
+        return dict(name=settings["name"], host_name=self.name, capacity=self.match.capacity if running else settings["capacity"],
+                    map=current.get("map", ""), mode=current.get("mode", ""),
+                    preset=current.get("preset", ""))
 
     def dispatch(self, ctx, action):
         if action == "info" and ctx.method == "GET":
@@ -89,6 +99,14 @@ class Hub:
                 raise HttpError(404)
             return info
         account = str(token_from(ctx)["account"])
+        # Local watchdog: never waits on the remote host, game, radio or Steam RPC.
+        if action == "connection":
+            if not secrets.compare_digest(ctx.headers.get("X-Hub-Key", ""), self.secret):
+                raise HttpError(403)
+            visit = self.visits.get(account)
+            steam = visit.steam if visit else None
+            return {"disconnected": bool(steam and steam.mode != "guest" and steam.error),
+                    "reason": steam.error if steam else ""}
         if action.startswith("steam-"):
             if ctx.method != "POST" or not secrets.compare_digest(ctx.headers.get("X-Hub-Key", ""), self.secret):
                 raise HttpError(403)
@@ -115,6 +133,10 @@ class Hub:
                 elif ctx.method != "GET":
                     raise HttpError(405)
                 return radio.snapshot(self.in_lobby)
+        from .server_lobby import get as lobby_for
+        lobby = lobby_for(self)
+        if lobby.blocked(account) and account != self.owner:
+            raise HttpError(403, {"error": "Вы исключены с этого сервера."})
         master = game._master(self.app)
         owner = secrets.compare_digest(ctx.headers.get("X-Hub-Key", ""), self.secret)
         if action in ("visit", "unvisit"):
@@ -139,8 +161,9 @@ class Hub:
                     return result
                 if visit:
                     try:
-                        visit.sync()
-                        visit.request("/hub/leave", {}, 2)
+                        if not visit.steam or visit.steam.mode == "guest":
+                            visit.sync()
+                            visit.request("/hub/leave", {}, 2)
                     except (HttpError, ValueError, OSError):
                         pass  # Last local checkpoint survives an unavailable host.
                     self.visits.pop(account, None)
@@ -149,8 +172,10 @@ class Hub:
                 return {"target": lobby.id}
         visit = self.visits.get(account) if owner else None
         if visit:
-            if action not in ("state", "maps", "zone", "radio"):
+            if action not in ("state", "maps", "zone", "radio", "server"):
                 raise HttpError(403)
+            if action == "state" and visit.steam and visit.steam.mode == "idle" and visit.steam.error:
+                return {"disconnected": True}
             try:
                 result = visit.request("/hub/" + action, ctx.args if ctx.method == "POST" else None,
                                        90 if action == "zone" else 3)
@@ -159,6 +184,8 @@ class Hub:
                 return result
             except OSError as exc:
                 raise HttpError(503) from exc
+        if action == "server":
+            return lobby.command(account, owner, ctx.args if ctx.method == "POST" else {})
         with self.lock:
             if not hasattr(self, "radio"):
                 self.radio = Radio(getattr(self.app, "storage", None))
@@ -206,16 +233,19 @@ class Hub:
                 if not current:
                     raise HttpError(409)
                 if action == "match":
-                    map_id, mode = ctx.arg("map"), ctx.arg("mode")
+                    options = dict(lobby.settings)
+                    map_id, mode = ctx.arg("map", options["map"]), ctx.arg("mode", options["mode"])
                     if not owner or current.game != "lobby" or self.match:
                         raise HttpError(403)
                     participants = {a for a in self.seen if self.in_lobby(a)} | {account}
                     choices = [(m, g) for m, modes in self.maps.items() for g in modes
                                if (not map_id or m == map_id) and (not mode or mode == g)
-                               and (g != "duel" or len(participants) <= 2)]
+                               and (g != "duel" or len(participants) <= 2 and not options["preset"])]
                     if not choices:
                         raise HttpError(409, {"error": "Для дуэли в хабе должно быть не больше двух игроков."} if mode == "duel" else {"error":"Нет подходящей карты."})
                     map_id, mode = secrets.choice(choices)
+                    if len(participants) > options["capacity"]:
+                        raise HttpError(409, {"error": "В лобби больше игроков, чем разрешено настройками."})
                 if action == "zone" and (current.game != "lobby" or account in self.members):
                     raise HttpError(409)
                 if action == "rejoin":
@@ -227,8 +257,11 @@ class Hub:
             if action == "match":
                 with master.lock:
                     kind = mode if mode in ("duel", "zombie") else "main"
-                    room = master._spawn(kind, {"map": map_id, "mode": mode, "keep-mode": True},
-                                         capacity=2 if mode == "duel" else max(16, len(participants)))
+                    room = master._spawn(kind, {"map": map_id, "mode": mode, "keep-mode": True,
+                                         "preset": options["preset"], "bots": 0 if mode == "duel" else options["bots"],
+                                         "lobby": dict(teams=lobby.teams, bots=0 if mode == "duel" else options["bots"], autobalance=options["autobalance"],
+                                                       team_switch=options["team_switch"])},
+                                         capacity=2 if mode == "duel" else options["capacity"])
                 try:
                     master._wait_ready(room)
                 except Exception:

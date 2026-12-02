@@ -199,6 +199,7 @@ public class ActiveStatsComponentData<T extends ActiveStatsComponent> extends Co
         // Free-for-all modes consider even identical team values hostile. Never treat
         // stale remote-client metadata (or a reused dummy ID) as an ally there.
         if (mode.isEnemies(me.getTeam(), player.getTeam())) return false;
+        if (mode.getID() != com.desertkun.brainout.mode.GameMode.ID.free) return true;
         return controller.getRemoteClients().get(player.getOwnerId()) != null &&
             !mode.isEnemies(controller.getMyId(), player.getOwnerId()) &&
             !mode.isEnemiesActive(me, player);

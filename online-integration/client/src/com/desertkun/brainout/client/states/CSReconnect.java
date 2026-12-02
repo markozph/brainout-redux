@@ -12,6 +12,7 @@ import java.util.TimerTask;
 public class CSReconnect extends ControllerState
 {
     private float timer;
+    private boolean active;
 
     @Override
     public ID getID()
@@ -23,6 +24,7 @@ public class CSReconnect extends ControllerState
     public void init()
     {
         timer = Constants.Connection.RECONNECT_TIME_OUT;
+        active = true;
 
         tryConnect();
     }
@@ -41,6 +43,7 @@ public class CSReconnect extends ControllerState
 
     private void doConnect()
     {
+        if(!active || getController().getState()!=this || com.desertkun.brainout.menu.impl.HomeHub.isChangingHub())return;
         ClientController C = BrainOutClient.ClientController;
 
         BrainOutClient.Network.connect(
@@ -58,6 +61,7 @@ public class CSReconnect extends ControllerState
                 @Override
                 public void failed()
                 {
+                    if(!active || getController().getState()!=CSReconnect.this)return;
                     if (timer > 0)
                     {
                         tryConnect();
@@ -73,6 +77,7 @@ public class CSReconnect extends ControllerState
 
     private void connected()
     {
+        if(!active || getController().getState()!=this)return;
         ClientController C = BrainOutClient.ClientController;
 
         switchTo(new CSConnected(C.getKey(), C.getMyId()));
@@ -89,6 +94,6 @@ public class CSReconnect extends ControllerState
     @Override
     public void release()
     {
-
+        active=false;
     }
 }

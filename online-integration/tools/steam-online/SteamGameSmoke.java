@@ -38,7 +38,7 @@ public class SteamGameSmoke {
     static void check() {
         if(done || BrainOutClient.ClientController==null)return;
         try {
-            CSGame game=BrainOutClient.ClientController.getState(CSGame.class);
+            CSGame game=BrainOutClient.ClientController.getState() instanceof CSGame ? (CSGame)BrainOutClient.ClientController.getState() : null;
             JSONObject state=new JSONObject().put("ready",game!=null).put("player",game!=null&&game.getPlayerData()!=null)
                 .put("lobby",BrainOutClient.ClientController.isLobby()).put("owner",HomeHub.OWNER)
                 .put("steam",HomeHub.STEAM).put("tcp",BrainOutClient.ClientController.getServerTcpPort())
@@ -54,6 +54,51 @@ public class SteamGameSmoke {
             String action=command.getString("action");
             switch(action) {
                 case "steam-ui": BrainOutClient.getInstance().topState().pushMenu(new SteamHubMenu()); break;
+                case "action-fixes": ActionFixChecks.run(game);break;
+                case "server-ui": BrainOutClient.getInstance().topState().pushMenu(new ServerLobbyMenu()); break;
+                case "server-settings":
+                    java.lang.reflect.Method page = ServerLobbyMenu.class.getDeclaredMethod("page", String.class);
+                    page.setAccessible(true); page.invoke(BrainOutClient.getInstance().topState().topMenu(), "settings"); break;
+                case "server-save":
+                    Object lobbyMenu = BrainOutClient.getInstance().topState().topMenu();
+                    java.lang.reflect.Field field = ServerLobbyMenu.class.getDeclaredField("name");field.setAccessible(true);
+                    ((com.badlogic.gdx.scenes.scene2d.ui.TextField)field.get(lobbyMenu)).setText(command.getString("name"));
+                    java.lang.reflect.Method save = ServerLobbyMenu.class.getDeclaredMethod("save");save.setAccessible(true);save.invoke(lobbyMenu);break;
+                case "server-ui-check":
+                    Object ownerMenu=BrainOutClient.getInstance().topState().topMenu();
+                    Object cap=field(ownerMenu,"capacity"),botControl=field(ownerMenu,"bots");
+                    invoke(cap,"setValue",new Class[]{int.class},4);invoke(botControl,"setValue",new Class[]{int.class},30);
+                    if((Integer)invoke(botControl,"value",new Class[]{})!=3)throw new AssertionError("Bots must reserve a human slot");
+                    invoke(cap,"setValue",new Class[]{int.class},2);
+                    if((Integer)invoke(botControl,"value",new Class[]{})!=1)throw new AssertionError("Reducing slots must clamp bots");
+                    invoke(cap,"setValue",new Class[]{int.class},8);invoke(botControl,"setValue",new Class[]{int.class},2);
+                    String explanation=((com.badlogic.gdx.scenes.scene2d.ui.Label)field(ownerMenu,"presetDescription")).getText().toString();
+                    if(!explanation.contains("Без основного оружия"))throw new AssertionError("Missing preset explanation: "+explanation);
+                    com.badlogic.gdx.scenes.scene2d.ui.Table card=(com.badlogic.gdx.scenes.scene2d.ui.Table)field(ownerMenu,"mapCard");
+                    if(!(((com.badlogic.gdx.scenes.scene2d.ui.Image)card.getChildren().first()).getDrawable()!=null))throw new AssertionError("Missing map preview");
+                    System.out.println("COMPACT_SETTINGS_COUNTERS_RULES_PREVIEW_PASS");break;
+                case "server-maps": invoke(BrainOutClient.getInstance().topState().topMenu(),"chooseMap",new Class[]{});break;
+                case "server-preset-preview":
+                    Object settingsMenu=BrainOutClient.getInstance().topState().topMenu();
+                    java.util.List<String> presetIds=(java.util.List<String>)field(settingsMenu,"presetIds");
+                    ((com.badlogic.gdx.scenes.scene2d.ui.SelectBox<?>)field(settingsMenu,"preset")).setSelectedIndex(presetIds.indexOf(command.getString("preset")));break;
+                case "browser-sort-check":
+                    Object browser=BrainOutClient.getInstance().topState().topMenu();Object original=field(browser,"entries");
+                    org.json.JSONArray sample=new org.json.JSONArray();
+                    sample.put(new JSONObject().put("code","111").put("name","A").put("players",5).put("ping",100).put("capacity",8).put("state","match").put("map","factory").put("mode","domination"));
+                    sample.put(new JSONObject().put("code","222").put("name","B").put("players",1).put("ping",10).put("capacity",8).put("state","hub"));
+                    setField(browser,"entries",sample);setField(browser,"sortColumn","ping");setField(browser,"descending",false);
+                    invoke(browser,"renderRows",new Class[]{});assertFirstServer(browser,"server-222");
+                    invoke(browser,"sortBy",new Class[]{String.class},"players");assertFirstServer(browser,"server-111");
+                    invoke(browser,"sortBy",new Class[]{String.class},"players");assertFirstServer(browser,"server-222");
+                    invoke(browser,"sortBy",new Class[]{String.class},"name");assertFirstServer(browser,"server-111");
+                    invoke(browser,"sortBy",new Class[]{String.class},"name");assertFirstServer(browser,"server-222");
+                    setField(browser,"entries",original);setField(browser,"sortColumn","ping");setField(browser,"descending",false);invoke(browser,"updateHeaders",new Class[]{});invoke(browser,"renderRows",new Class[]{});
+                    System.out.println("CLICKABLE_COLUMNS_ASCENDING_DESCENDING_PASS");break;
+                case "browser-select-first":
+                    Object browserMenu=BrainOutClient.getInstance().topState().topMenu();org.json.JSONArray rooms=(org.json.JSONArray)field(browserMenu,"entries");
+                    if(rooms.length()==0)throw new AssertionError("No room for selection");
+                    setField(browserMenu,"selectedCode",rooms.getJSONObject(0).getString("code"));invoke(browserMenu,"renderRows",new Class[]{});break;
                 case "lan-ui": BrainOutClient.getInstance().topState().pushMenu(new HubPanel(true)); break;
                 case "radio-ui": BrainOutClient.getInstance().topState().pushMenu(new RadioMenu()); break;
                 case "radio-sync": HubRadio.setSynchronized(command.getBoolean("enabled")); break;
@@ -68,9 +113,7 @@ public class SteamGameSmoke {
                 case "pop": BrainOutClient.getInstance().topState().topMenu().pop(); break;
                 case "publish": HomeHub.query("steam-publish",new JSONObject(), r -> System.out.println("PUBLISHED "+r)); break;
                 case "close-steam":
-                    java.lang.reflect.Method close = SteamHubMenu.class.getDeclaredMethod("change", String.class);
-                    close.setAccessible(true);
-                    close.invoke(BrainOutClient.getInstance().topState().topMenu(), "steam-close"); break;
+                    HomeHub.query("steam-close",new JSONObject(), r -> {}); break;
                 case "join": HomeHub.changeHost(command.getString("endpoint")); break;
                 case "home": HomeHub.changeHost("home"); break;
                 case "match": HomeHub.query("match",new JSONObject().put("map","factory").put("mode","domination"), r -> System.out.println("MATCH_STARTED")); break;
@@ -87,4 +130,8 @@ public class SteamGameSmoke {
             try {write("failure.json",new JSONObject().put("error",ex.toString()));}catch(Exception ignored){}
         }
     }
+    static Object field(Object target,String name)throws Exception{java.lang.reflect.Field f=target.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(target);}
+    static void setField(Object target,String name,Object value)throws Exception{java.lang.reflect.Field f=target.getClass().getDeclaredField(name);f.setAccessible(true);f.set(target,value);}
+    static Object invoke(Object target,String name,Class[] types,Object...args)throws Exception{java.lang.reflect.Method m=target.getClass().getDeclaredMethod(name,types);m.setAccessible(true);return m.invoke(target,args);}
+    static void assertFirstServer(Object browser,String expected)throws Exception{com.badlogic.gdx.scenes.scene2d.ui.Table rows=(com.badlogic.gdx.scenes.scene2d.ui.Table)field(browser,"rows");if(!expected.equals(rows.getChildren().first().getName()))throw new AssertionError("Wrong sort order");}
 }

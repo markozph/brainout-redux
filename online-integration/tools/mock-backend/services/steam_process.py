@@ -142,6 +142,12 @@ class ProcessSteam:
     def send(self, peer, data, reliable=True):
         self.rpc('send', peer, base64.b64encode(data).decode('ascii'), reliable)
 
+    def probes(self, peers, hosting):
+        self.rpc('probes', peers, hosting)
+
+    def capacity(self, limit):
+        self.rpc('capacity', limit)
+
     def receive(self):
         return [(peer, base64.b64decode(data), reliable) for peer, data, reliable in self.rpc('receive')]
 
@@ -203,7 +209,7 @@ def worker(port, dll):
                 elif op == 'leave':
                     steam.leave(steam.mm, args[0])
                     steam.lobby = 0
-                elif op in ('create_room', 'join_room', 'list_rooms'):
+                elif op in ('create_room', 'join_room', 'list_rooms', 'probes', 'capacity'):
                     value = getattr(steam, op)(*args)
                 elif op == 'shutdown':
                     steam.close()

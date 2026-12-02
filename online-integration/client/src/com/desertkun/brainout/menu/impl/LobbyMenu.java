@@ -513,7 +513,7 @@ public class LobbyMenu extends PlayerSelectionMenu
             HubPanel.add(controls,"Свободная Зона",HomeHub::zone);
             HubPanel.add(controls,"LAN-подключение",()->pushMenu(new HubPanel(true)));
             HubPanel.add(controls,"Серверы Steam",()->pushMenu(new SteamHubMenu()));
-            HubPanel.add(controls,"Запуск матча", () -> HomeHub.openMatch(this, () -> pushMenu(new HubPanel(false))));
+            HubPanel.add(controls,"Лобби сервера", () -> pushMenu(new ServerLobbyMenu()));
             if (!HomeHub.OWNER) HubPanel.add(controls,"В свой хаб",()->HomeHub.changeHost("home"));
         }
         else

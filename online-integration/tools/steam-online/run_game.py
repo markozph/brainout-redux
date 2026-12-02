@@ -54,6 +54,10 @@ def main():
     parser.add_argument("--mode", choices=["steam", "lan", "native"], default="steam")
     parser.add_argument("--distribution", type=Path)
     parser.add_argument("--check-radio", action="store_true")
+    parser.add_argument("--classes", type=Path)
+    parser.add_argument("--check-server", action="store_true")
+    parser.add_argument("--ui-only", action="store_true")
+    parser.add_argument("--check-actions", action="store_true")
     args = parser.parse_args()
     lab = ROOT / "build/steam-game-lab" / (args.mode+"-"+time.strftime("%H%M%S"))
     lab.mkdir(parents=True)
@@ -63,6 +67,8 @@ def main():
     distribution = args.distribution or WORK/"BrainOut-dev"
     if args.distribution:
         classes = ROOT / "build/release-v0.2/harness"
+    if args.classes:
+        classes = args.classes.resolve()
     world = World()
     clients = []
     server = lab/"server"
@@ -110,6 +116,33 @@ def main():
         return item
     try:
         host = launch("SteamLabHost", 101)
+        if args.check_actions:
+            host.command("action-fixes")
+        if args.check_server:
+            from services.server_lobby import get as lobby_for, room_request
+            server_lobby = lobby_for(host.app.hub)
+            server_lobby.configure(dict(name="Draft server",map="factory",mode="domination",preset="knife-only",
+                                        bots=2,capacity=8,autobalance=False,team_switch=True))
+            host.command("server-ui")
+            time.sleep(1)
+            host.command("shot",name="server-lobby-host")
+            host.command("server-settings")
+            host.command("server-ui-check")
+            host.command("server-save",name="Redux test server")
+            wait(lambda: server_lobby.settings["name"]=="Redux test server","UI_SETTINGS_SAVED")
+            time.sleep(1)
+            host.command("shot",name="server-settings")
+            host.command("server-preset-preview",preset="super-hard")
+            time.sleep(.5)
+            host.command("shot",name="server-hard-rules")
+            host.command("server-maps")
+            time.sleep(.5)
+            host.command("shot",name="server-map-gallery")
+            host.command("pop")
+            host.command("pop")
+            if args.ui_only:
+                print("COMPACT_UI_VISUAL_PASS",flush=True)
+                return
         host.command("shot", name="home-menu")
         if args.check_radio:
             host.command("radio-check")
@@ -160,12 +193,39 @@ def main():
             print("REAL_STEAM_GAME_UI_PASS", flush=True)
             return
         guest = launch("SteamLabGuest", 202)
+        if args.check_server and args.mode == "steam":
+            assert host.app.steam_hub.call("browse")["rooms"] == []
+            guest.command("steam-ui")
+            time.sleep(6)
+            guest.command("browser-sort-check")
+            listings = guest.app.steam_hub.call("browse")["rooms"]
+            assert len(listings) == 1 and listings[0]["ping"] > 0
+            assert listings[0]["name"] == "Redux test server"
+            guest.command("browser-select-first")
+            guest.command("shot",name="browser-populated")
+            guest.command("pop")
         own_port = guest.state()["tcp"]
         endpoint = "steam:"+room if args.mode == "steam" else host.endpoint
         guest.command("join", endpoint=endpoint)
         wait(lambda: guest.state().get("player") and guest.state().get("lobby") and not guest.state().get("owner"), "GUEST_REMOTE_HUB_READY")
         assert guest.state().get("steam") == (args.mode == "steam")
         guest.command("shot", name="remote-hub")
+        if args.check_server:
+            visit = next(iter(guest.app.hub.visits.values()))
+            remote_account = str(resolve_token(host.app,visit.token)["account"])
+            owner_account = host.app.hub.owner
+            server_lobby.command(owner_account,True,dict(op="team",account=owner_account,team="team-blue"))
+            visit.request("/hub/server",dict(op="team",team="team-green"))
+            try:
+                visit.request("/hub/server",dict(op="configure",settings={"bots":20}))
+                raise AssertionError("Guest changed host settings")
+            except Exception as exc:
+                from services.common import HttpError
+                assert isinstance(exc,HttpError) and exc.status == 403
+            guest.command("server-ui")
+            time.sleep(1)
+            guest.command("shot",name="server-lobby-guest")
+            guest.command("pop")
         if args.check_radio:
             guest.command("radio-sync", enabled=True)
             wait(lambda: guest.state().get("radioTitle") == "SteamLabHost", "GUEST_HEARS_HOST_PLAYLIST")
@@ -192,6 +252,30 @@ def main():
         wait(lambda: host.state().get("ready") and not host.state().get("lobby"), "HOST_MATCH_READY")
         wait(lambda: guest.state().get("ready") and not guest.state().get("lobby"), "GUEST_MATCH_READY")
         time.sleep(3)
+        if args.check_server:
+            room = host.app.hub.match
+            state = room_request(room,dict(op="state"))
+            assert sum(p["bot"] for p in state["players"]) == 2, state
+            assert {str(p["account"]):p["team"] for p in state["players"] if p.get("account")}[remote_account] == "team-green", state
+            assert room.settings["preset"] == "knife-only"
+            # Confirm the live game defines, rather than only the launch arguments.
+            assert state["defines"]["primary"] == "disabled" and state["defines"]["secondary"] == "disabled", state
+            server_lobby.command(owner_account,True,dict(op="configure",settings={"bots":4,"autobalance":True,"team_switch":False}))
+            state = room_request(room,dict(op="state"))
+            assert sum(p["bot"] for p in state["players"]) == 4 and state["autobalance"], state
+            try:
+                visit.request("/hub/server",dict(op="team",team="team-blue"))
+                raise AssertionError("Guest switched locked team")
+            except Exception as exc:
+                assert isinstance(exc,HttpError) and exc.status==403
+            server_lobby.command(owner_account,True,dict(op="balance"))
+            server_lobby.command(owner_account,True,dict(op="configure",settings={"bots":0}))
+            assert not any(p["bot"] for p in room_request(room,dict(op="state"))["players"])
+            host.command("server-ui")
+            time.sleep(1)
+            host.command("shot",name="server-lobby-match")
+            host.command("pop")
+            print("LIVE_ROSTER_TEAMS_PRESET_BOTS_BALANCE_PERMISSION_PASS",flush=True)
         guest.command("shot", name="remote-match")
         host.command("return")
         wait(lambda: host.state().get("lobby") and host.state().get("player"), "HOST_RETURNED_TO_HUB")
@@ -205,6 +289,30 @@ def main():
         visit.sync()
         assert guest.app.storage.get("profiles", visit.account)["stats"]["steam-integration-check"] == 1
         print("PROFILE_CHECKPOINT_SYNC_PASS", flush=True)
+        if args.check_server:
+            server_lobby.command(owner_account,True,dict(op="kick",account=remote_account))
+            wait(lambda: guest.state().get("owner") and guest.state().get("lobby") and guest.state().get("player"), "KICK_RETURNED_GUEST_HOME",30)
+            server_lobby.kicked[remote_account]=0
+            guest.command("join",endpoint=endpoint)
+            wait(lambda: guest.state().get("player") and guest.state().get("lobby") and not guest.state().get("owner"),"GUEST_REJOINED_AFTER_KICK")
+            server_lobby.command(owner_account,True,dict(op="ban",account=remote_account))
+            wait(lambda: guest.state().get("owner") and guest.state().get("lobby") and guest.state().get("player"),"BAN_RETURNED_GUEST_HOME",30)
+            from services.server_lobby import ServerLobby
+            assert ServerLobby(host.app.hub).blocked(remote_account)
+            server_lobby.command(owner_account,True,dict(op="unban",account=remote_account))
+            assert not ServerLobby(host.app.hub).blocked(remote_account)
+            print("LIVE_KICK_BAN_UNBAN_PASS",flush=True)
+            if args.mode == "steam":
+                guest.command("join",endpoint=endpoint)
+                wait(lambda: guest.state().get("player") and guest.state().get("lobby") and not guest.state().get("owner"),"GUEST_REJOINED_FOR_HOST_CLOSE")
+                host.command("close-steam")
+                wait(lambda: host.app.steam_hub.mode=="idle","HOST_CLOSED_SERVER",10)
+                wait(lambda: guest.state().get("owner") and guest.state().get("lobby") and guest.state().get("player") and guest.state().get("tcp")==own_port,"HOST_CLOSE_RETURNED_GUEST_HOME_WITHOUT_RECONNECT_LOOP",12)
+                guest.command("server-ui")
+                time.sleep(.5)
+                guest.command("shot",name="server-closed-guest-home")
+                guest.command("pop")
+                print("HOST_CLOSE_GUEST_INPUT_RESPONSIVE_PASS",flush=True)
         guest.command("home")
         wait(lambda: guest.state().get("owner") and guest.state().get("lobby") and guest.state().get("player") and guest.state().get("tcp") == own_port, "GUEST_RETURNED_HOME")
         assert not guest.state().get("steam")

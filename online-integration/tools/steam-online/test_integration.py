@@ -171,6 +171,7 @@ class GatewayTests(unittest.TestCase):
     def test_peer_bound_auth_and_restricted_endpoints(self):
         with tempfile.TemporaryDirectory() as temp:
             app = SimpleNamespace(storage=Storage(temp), lock=threading.RLock(), interface=threading.local())
+            app.hub = SimpleNamespace(app=app, lock=app.lock, name="test")
             result = control(app, 42, "POST", "/login/auth", {"scopes": "admin", "username": "host"}, "")
             token = result["token"]
             self.assertNotIn("admin", result["scopes"])
@@ -208,9 +209,12 @@ class ServiceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             world = World()
             def app(name):
-                return SimpleNamespace(storage=Storage(str(Path(temp)/name)), lock=threading.RLock(),
+                value = SimpleNamespace(storage=Storage(str(Path(temp)/name)), lock=threading.RLock(),
                     interface=threading.local(), log=logging.getLogger(name),
                     hub=SimpleNamespace(name=name, visits={}, info=lambda: {"id": name, "players": 1, "match": False}))
+                value.hub.app = value
+                value.hub.lock = value.lock
+                return value
             host = SteamHub(app("host"), factory=world.factory(1))
             guest = SteamHub(app("guest"), factory=world.factory(2))
             try:
@@ -228,7 +232,11 @@ class ServiceTests(unittest.TestCase):
                 guest.call("leave")
                 self.assertEqual(host.call("state")["mode"], "host")
                 guest.call("join", state["lobby"])
+                previous_info=host.app.hub.info
+                host.app.hub.info=lambda:None  # A room may disappear during graceful shutdown.
+                host.next_metadata=0
                 host.call("leave")
+                host.app.hub.info=previous_info
                 self.assertTrue(first_session.closed)
                 self.assertIsNone(host.steam)
                 self.assertFalse(host.call("state")["connected"])
