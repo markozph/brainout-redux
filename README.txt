@@ -48,7 +48,7 @@ python check_probe.py --output <другая новая папка> --stun
 https://aiortc.readthedocs.io/en/latest/api.html
 https://developers.cloudflare.com/realtime/sfu/get-started/connection-patterns/
 
-BrainOut Redux — GGY и markozph
+BrainOut Redux — markozph
 
 Разработано с помощью Codex (OpenAI). Код прототипа — MIT, см. LICENSE.
 Сторонние компоненты: Python, aiortc/aioice, OpenSSL/cryptography, PyAV/FFmpeg
