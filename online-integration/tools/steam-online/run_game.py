@@ -14,7 +14,10 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT.parent
-sys.path.insert(0, str(ROOT / "tools/mock-backend"))
+backend_path = ROOT / "tools/mock-backend"
+if "--distribution" in sys.argv:
+    backend_path = Path(sys.argv[sys.argv.index("--distribution")+1])/"backend"
+sys.path.insert(0, str(backend_path))
 from backend import App, Handler, Storage, ThreadingHTTPServer
 from services import game, hub
 from services.steam_hub import SteamHub
@@ -50,6 +53,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["steam", "lan", "native"], default="steam")
     parser.add_argument("--distribution", type=Path)
+    parser.add_argument("--check-radio", action="store_true")
     args = parser.parse_args()
     lab = ROOT / "build/steam-game-lab" / (args.mode+"-"+time.strftime("%H%M%S"))
     lab.mkdir(parents=True)
@@ -77,6 +81,12 @@ def main():
                   server_dir=str(server), logs_dir=str(folder/"server-logs"))
         app.hub_port = http.server_port
         app.hub = hub.Hub(app, name, "local-lab-key")
+        if args.check_radio:
+            from services.radio import Radio
+            app.hub.radio = Radio(app.storage)
+            app.hub.radio.command(name, True, dict(op="add", video="BaW_jenozKc", duration=200, title=name))
+            app.hub.radio.paused = True
+            app.hub.radio.save()
         http.app = app
         if args.mode == "native":
             app.steam_hub = SteamHub(app, dll=(distribution/"python/steam_api64.dll") if args.distribution else WORK/"BrainOut-Steam-Test-20261202/steam_api64.dll")
@@ -101,6 +111,12 @@ def main():
     try:
         host = launch("SteamLabHost", 101)
         host.command("shot", name="home-menu")
+        if args.check_radio:
+            host.command("radio-check")
+            host.command("radio-ui")
+            time.sleep(1)
+            host.command("shot", name="radio-host")
+            host.command("pop")
         host.command("lan-ui")
         time.sleep(1)
         host.command("shot", name="lan-browser")
@@ -150,6 +166,25 @@ def main():
         wait(lambda: guest.state().get("player") and guest.state().get("lobby") and not guest.state().get("owner"), "GUEST_REMOTE_HUB_READY")
         assert guest.state().get("steam") == (args.mode == "steam")
         guest.command("shot", name="remote-hub")
+        if args.check_radio:
+            guest.command("radio-sync", enabled=True)
+            wait(lambda: guest.state().get("radioTitle") == "SteamLabHost", "GUEST_HEARS_HOST_PLAYLIST")
+            guest.command("radio-ui")
+            time.sleep(1)
+            guest.command("shot", name="radio-guest-synchronized")
+            guest.command("pop")
+            guest.command("radio-sync", enabled=False)
+            wait(lambda: guest.state().get("radioTitle") == "SteamLabGuest", "GUEST_REUSES_HOME_PLAYLIST")
+            guest.command("radio-seek")
+            wait(lambda: abs(guest.app.hub.radio.position()-35)<.1, "PERSONAL_RADIO_COMMAND_APPLIED")
+            assert abs(host.app.hub.radio.position()) < .1
+            guest.command("radio-ui")
+            time.sleep(1)
+            guest.command("shot", name="radio-guest-personal")
+            guest.command("pop")
+            guest.command("radio-sync", enabled=True)
+            wait(lambda: guest.state().get("radioTitle") == "SteamLabHost", "GUEST_RESTORED_HOST_PLAYLIST")
+            print("LATEST_RADIO_AND_LADDER_FIX_PASS", flush=True)
         if args.mode == "steam":
             time.sleep(3)
             assert guest.app.steam_hub.call("state")["stats"]["udp_packets"] > 0

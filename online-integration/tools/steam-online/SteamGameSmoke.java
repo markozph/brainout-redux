@@ -42,6 +42,7 @@ public class SteamGameSmoke {
             JSONObject state=new JSONObject().put("ready",game!=null).put("player",game!=null&&game.getPlayerData()!=null)
                 .put("lobby",BrainOutClient.ClientController.isLobby()).put("owner",HomeHub.OWNER)
                 .put("steam",HomeHub.STEAM).put("tcp",BrainOutClient.ClientController.getServerTcpPort())
+                .put("radioTitle",HubRadio.state.optJSONArray("queue") == null || HubRadio.state.optJSONArray("queue").length()==0 ? "" : HubRadio.state.getJSONArray("queue").getJSONObject(0).optString("title"))
                 .put("menu",BrainOutClient.getInstance().topState().topMenu()==null ? "" : BrainOutClient.getInstance().topState().topMenu().getClass().getSimpleName());
             write("state.json",state);
             Path file=folder.resolve("command.json");
@@ -54,6 +55,16 @@ public class SteamGameSmoke {
             switch(action) {
                 case "steam-ui": BrainOutClient.getInstance().topState().pushMenu(new SteamHubMenu()); break;
                 case "lan-ui": BrainOutClient.getInstance().topState().pushMenu(new HubPanel(true)); break;
+                case "radio-ui": BrainOutClient.getInstance().topState().pushMenu(new RadioMenu()); break;
+                case "radio-sync": HubRadio.setSynchronized(command.getBoolean("enabled")); break;
+                case "radio-seek": HubRadio.command(new JSONObject().put("op","seek").put("position",35)); break;
+                case "radio-check":
+                    com.desertkun.brainout.data.Map roomMap=game.getPlayerData().getMap();
+                    for(int x:new int[]{17,21})for(int y:new int[]{20,21})
+                        if(roomMap.getBlock(x,y,1)!=null)throw new AssertionError("Ladder obstruction "+x+","+y);
+                    if(roomMap.getBlock(19,21,1)==null)throw new AssertionError("Ladder missing");
+                    if(HubRadioSpatial.attenuation(30)>=HubRadioSpatial.attenuation(5))throw new AssertionError("Radio distance attenuation");
+                    break;
                 case "pop": BrainOutClient.getInstance().topState().topMenu().pop(); break;
                 case "publish": HomeHub.query("steam-publish",new JSONObject(), r -> System.out.println("PUBLISHED "+r)); break;
                 case "close-steam":
