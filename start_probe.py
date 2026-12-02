@@ -5,30 +5,18 @@ from datetime import datetime
 from pathlib import Path
 import subprocess
 import sys
-from direct_probe import main_async
+from direct_probe import main_async, BUILD
 
 
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     print("BRAINOUT — ПРОВЕРКА ПРЯМОГО ПОДКЛЮЧЕНИЯ\n")
+    print("Версия:", BUILD)
     print("Это отдельный тест связи. Игра и сохранения не меняются.")
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--test-mode", choices=("no-vpn", "vpn"))
-    mode = parser.parse_args().test_mode
-    if mode is None:
-        print("1 — Тест БЕЗ VPN\n2 — Тест С VPN")
-        choice = input("Выбери тест 1 или 2: ").strip()
-        if choice not in ("1", "2"):
-            return 1
-        mode = "no-vpn" if choice == "1" else "vpn"
-    if mode == "no-vpn":
-        print("ТЕСТ БЕЗ VPN. Оба отключите VPN и Radmin; используйте разные сети.")
-    else:
-        print("ТЕСТ С VPN. Включите нужный VPN и оставьте его включённым до конца.")
-        print("Если VPN нужен только одному игроку, второй может остаться без него.")
-        print("Оба всё равно выбирают тест С VPN. Если проверяете обычный VPN, отключите Radmin.")
-        print("Если проверяете именно Radmin, оставьте его включённым и сообщите об этом.")
+    mode = "vpn"
+    print("ТЕСТ С SOTA VPN. Включите VPN и оставьте его включённым до конца.")
+    print("Radmin должен быть выключен. Проверяем один сеанс с VPN.")
     print("Программа не включает VPN и не проверяет его состояние автоматически.")
     print("1 — Создать подключение\n2 — Ответить на файл друга\n")
     role = input("Выбери 1 или 2: ").strip()
@@ -49,7 +37,7 @@ def main():
         answer=str(answer), report=str(folder/(mode+"-"+("host" if role=="1" else "join")+"-report.json")), no_stun=False, wait=600, test_mode=mode)
     result = asyncio.run(main_async(args))
     print("\nРезультат сохранён:", args.report)
-    print("После обоих тестов пришли четыре отчёта: по два от каждого компьютера.")
+    print("Пришли два отчёта: vpn-host-report.json и vpn-join-report.json.")
     return result
 
 

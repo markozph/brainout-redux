@@ -36,10 +36,6 @@ def build(output, embedded):
     # Validate imports against this actual embedded runtime before offering the archive.
     subprocess.run([str(runtime / "python.exe"), "-c", "import aiortc; import direct_probe; print(aiortc.__version__)"],
                    cwd=output, check=True)
-    for filename, mode in (("START_WITHOUT_VPN.bat", "no-vpn"), ("START_WITH_VPN.bat", "vpn")):
-        (output / filename).write_bytes((
-            '@echo off\r\nchcp 65001 >nul\r\ncd /d "%~dp0"\r\n'
-            '"%~dp0python\\python.exe" "%~dp0start_probe.py" --test-mode '+mode+'\r\npause\r\n').encode('ascii'))
     shutil.copy2(source.parents[1] / "LICENSE", output / "LICENSE")
     archive = output.with_suffix(".zip")
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:

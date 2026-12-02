@@ -2,6 +2,10 @@
 import argparse
 import asyncio
 import json
+import logging
+import ipaddress
+from collections import Counter
+import contextlib
 import os
 from pathlib import Path
 import secrets
@@ -15,6 +19,7 @@ from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSession
 PROTOCOL = "brainout-direct-probe/2"
 STUN = "stun:stun.cloudflare.com:3478"
 MAX_SIGNAL = 64 * 1024
+BUILD = "20261202-diagnostics-1"
 
 
 def write_json(path, value):
@@ -57,8 +62,35 @@ async def wait_file(path, timeout):
         await asyncio.sleep(.2)
 
 
+class IceCounters(logging.Handler):
+    """Count protocol events; never persist addresses, SDP or raw messages."""
+    def __init__(self):
+        super().__init__()
+        self.counts = Counter()
+    def emit(self, record):
+        text = record.getMessage()
+        for marker, key in ((" > ", "stun_sent"), (" < ", "stun_received"),
+                            ("error_received", "socket_errors"), ("ICE failed", "ice_failed"),
+                            ("source address mismatch", "address_mismatch")):
+            if marker in text:
+                self.counts[key] += 1
+        if " < " in text and "Class.REQUEST" in text:
+            self.counts["inbound_peer_binding_requests"] += 1
+
+
 class Probe:
     def __init__(self, no_stun=False, test_mode="no-vpn"):
+        self.started_at = time.monotonic()
+        self.events = []
+        self.signal_ages = {}
+        self.keepalive = None
+        self.keepalive_counts = Counter()
+        self.ice_counts = IceCounters()
+        self.logger = logging.getLogger("aioice.ice")
+        self.old_level, self.old_propagate = self.logger.level, self.logger.propagate
+        self.logger.setLevel(logging.DEBUG)
+        self.logger.propagate = False
+        self.logger.addHandler(self.ice_counts)
         self.test_mode = test_mode
         self.was_connected = False
         self.pc = RTCPeerConnection(RTCConfiguration(
@@ -72,21 +104,100 @@ class Probe:
 
         @self.pc.on("connectionstatechange")
         def state():
+            self.event("connection", self.pc.connectionState)
             print("Соединение:", self.pc.connectionState, flush=True)
             if self.pc.connectionState == "connected":
                 self.was_connected = True
             if self.pc.connectionState in ("failed", "closed"):
                 self.disconnected.set()
 
+        @self.pc.on("iceconnectionstatechange")
+        def ice_state():
+            self.event("ice", self.pc.iceConnectionState)
+
+        @self.pc.on("icegatheringstatechange")
+        def gathering_state():
+            self.event("gathering", self.pc.iceGatheringState)
+
         @self.pc.on("datachannel")
         def channel(value):
             self.attach(value)
+
+    def event(self, stage, value):
+        if len(self.events) < 100:
+            self.events.append(dict(seconds=round(time.monotonic()-self.started_at, 2), stage=stage, state=value))
+
+    def connection(self):
+        return self.pc.sctp.transport.transport._connection if self.pc.sctp else None
+
+    async def keep_bindings(self):
+        # Same UDP sockets as the advertised ICE candidates. STUN carries no game data.
+        from aioice.ice import server_reflexive_candidate
+        while True:
+            await asyncio.sleep(10)
+            if self.was_connected:
+                return
+            connection = self.connection()
+            if not connection or not connection.stun_server:
+                continue
+            async def refresh(protocol):
+                self.keepalive_counts["attempts"] += 1
+                try:
+                    candidate, _ = await asyncio.wait_for(server_reflexive_candidate(protocol, connection.stun_server), 4)
+                    self.keepalive_counts["responses"] += 1
+                    previous = [c for c in connection.local_candidates if c.type == "srflx"
+                                and c.related_address == candidate.related_address and c.related_port == candidate.related_port]
+                    if previous and all((c.host, c.port) != (candidate.host, candidate.port) for c in previous):
+                        self.keepalive_counts["mapping_changes"] += 1
+                except Exception:
+                    # No exception text: socket errors can contain private addresses.
+                    self.keepalive_counts["failed"] += 1
+            await asyncio.gather(*(refresh(p) for p in list(connection._protocols)
+                if p.local_candidate and p.local_candidate.type == "host"
+                and ipaddress.ip_address(p.local_candidate.host).version == 4))
+
+    def diagnostics(self):
+        connection = self.connection()
+        result = dict(build=BUILD, elapsed_seconds=round(time.monotonic()-self.started_at, 2),
+            connection_state=self.pc.connectionState, ice_state=self.pc.iceConnectionState,
+            gathering_state=self.pc.iceGatheringState, events=list(self.events),
+            signal_age_seconds=self.signal_ages, keepalive=dict(self.keepalive_counts),
+            counters=dict(self.ice_counts.counts), channels={k:c.readyState for k,c in self.channels.items()})
+        if self.pc.sctp:
+            result.update(dtls_state=self.pc.sctp.transport.state, sctp_state=self.pc.sctp.state)
+        if connection:
+            result.update(local_candidate_types=dict(Counter(c.type for c in connection.local_candidates)),
+                remote_candidate_types=dict(Counter(c.type for c in connection.remote_candidates)),
+                candidate_pair_states=dict(Counter(p.state.name for p in connection._check_list)),
+                nominated_pairs=len(connection._nominated))
+        if result.get("nominated_pairs", 0) == 0:
+            result["failure_stage"] = "ice_connectivity"
+        elif result.get("dtls_state") != "connected":
+            result["failure_stage"] = "dtls_handshake"
+        elif not all(c.readyState == "open" for c in self.channels.values()) or len(self.channels)!=2:
+            result["failure_stage"] = "datachannel_open"
+        else:
+            result["failure_stage"] = "none" if self.was_connected else "unknown"
+        return result
+
+    async def close(self):
+        if self.keepalive:
+            self.keepalive.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.keepalive
+        try:
+            await self.pc.close()
+        finally:
+            self.logger.removeHandler(self.ice_counts)
+            self.logger.setLevel(self.old_level)
+            self.logger.propagate = self.old_propagate
 
     def attach(self, channel):
         if channel.label not in ("reliable", "realtime") or channel.label in self.channels:
             channel.close()
             return
         self.channels[channel.label] = channel
+        self.event("channel-created", channel.label)
 
         @channel.on("message")
         def message(value):
@@ -117,9 +228,12 @@ class Probe:
                               type=local.type, sdp=local.sdp, test_mode=self.test_mode))
         kinds = [line.split(" typ ")[-1].split()[0] for line in local.sdp.splitlines()
                  if line.startswith("a=candidate:")]
+        if self.keepalive is None:
+            self.keepalive = asyncio.create_task(self.keep_bindings())
         print("Найдены пути:", ", ".join(sorted(set(kinds))) or "нет", flush=True)
 
     async def remote(self, data):
+        self.signal_ages[data["type"]] = round(time.time()-data["created"], 2)
         await self.pc.setRemoteDescription(RTCSessionDescription(sdp=data["sdp"], type=data["type"]))
 
     async def ready(self):
@@ -212,7 +326,12 @@ async def main_async(args):
         report["error"] = str(exc)
         print("ТЕСТ НЕ ПРОЙДЕН:", str(exc), flush=True)
     finally:
-        await probe.pc.close()
+        report["diagnostics"] = probe.diagnostics()
+        if not report["passed"] and report["diagnostics"]["failure_stage"] == "none":
+            report["diagnostics"]["failure_stage"] = "test_data_exchange"
+        if not report["passed"]:
+            print("Этап сбоя:", report["diagnostics"]["failure_stage"], flush=True)
+        await probe.close()
         report.update(test_mode=args.test_mode, role=args.role, network_mode_source="user-selected-not-automatically-verified")
         write_json(args.report, report)
     return 0 if report["passed"] else 1
