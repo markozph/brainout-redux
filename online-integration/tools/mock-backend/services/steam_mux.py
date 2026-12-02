@@ -21,6 +21,7 @@ CHUNK = 8192
 MAX_STREAMS = 192
 MAX_PER_PEER = 32
 MAX_QUEUED = 4 * 1024 * 1024
+UDP_BATCH = 64
 
 
 @dataclass
@@ -253,14 +254,17 @@ class Mux:
                 peer, port, udp = self.listeners[sock]
                 try:
                     if udp:
-                        body, address = sock.recvfrom(65507)
-                        s = self.udp_sources.get((sock, address)) or self.new_guest(sock, peer, port, True, address)
-                        if s is not None:
-                            s.touched = now
-                            if s.ready:
-                                self.emit(peer, DATAGRAM, s.ident, payload=body)
-                            elif len(s.datagrams) < 8:
-                                s.datagrams.append(body)
+                        # A game tick can emit many position/effect packets.
+                        # Reading just one per reactor tick builds stale queues.
+                        for _ in range(UDP_BATCH):
+                            body, address = sock.recvfrom(65507)
+                            s = self.udp_sources.get((sock, address)) or self.new_guest(sock, peer, port, True, address)
+                            if s is not None:
+                                s.touched = now
+                                if s.ready:
+                                    self.emit(peer, DATAGRAM, s.ident, payload=body)
+                                elif len(s.datagrams) < 8:
+                                    s.datagrams.append(body)
                     else:
                         conn, _ = sock.accept()
                         conn.setblocking(False)
@@ -277,11 +281,15 @@ class Mux:
             if (s.peer, s.ident) not in self.streams:
                 continue
             try:
-                body = sock.recv(65507 if s.udp else min(CHUNK, s.credit))
-                s.touched = now
                 if s.udp:
-                    self.emit(s.peer, DATAGRAM, s.ident, payload=body)
-                elif body:
+                    for _ in range(UDP_BATCH):
+                        body = sock.recv(65507)
+                        s.touched = now
+                        self.emit(s.peer, DATAGRAM, s.ident, payload=body)
+                    continue
+                body = sock.recv(min(CHUNK, s.credit))
+                s.touched = now
+                if body:
                     s.credit -= len(body)
                     self.stats["tcp_bytes"] += len(body)
                     self.emit(s.peer, DATA, s.ident, payload=body)

@@ -113,6 +113,35 @@ class MuxTests(unittest.TestCase):
                 sock.sendto(message, ("127.0.0.1", port))
                 self.assertEqual(sock.recv(65535), message)
 
+    def test_guest_udp_burst_does_not_wait_one_tick_per_packet(self):
+        from services.steam_mux import DATAGRAM
+        port = self.guest.listen(1, self.udp.server_address[1], True)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.sendto(b'register', ('127.0.0.1', port))
+            self.guest.poll()
+            stream = next(iter(self.guest.streams.values()))
+            stream.ready = True
+            while not self.qh.empty(): self.qh.get_nowait()
+            for n in range(32): sock.sendto(bytes([n]), ('127.0.0.1', port))
+            self.guest.poll()
+            frames = []
+            while not self.qh.empty():
+                _, data, _ = self.qh.get_nowait()
+                if HEADER.unpack_from(data)[2] == DATAGRAM: frames.append(data[HEADER.size:])
+            self.assertEqual(frames, [bytes([n]) for n in range(32)])
+
+    def test_host_udp_burst_does_not_wait_one_tick_per_packet(self):
+        from services.steam_mux import DATAGRAM, OPEN_UDP
+        self.host.receive(2, HEADER.pack(MAGIC, b's'*16, OPEN_UDP, 1, self.udp.server_address[1]), True)
+        stream = self.host.streams[2, 1]
+        for n in range(32): self.udp.socket.sendto(bytes([n]), stream.sock.getsockname())
+        self.host.poll()
+        frames = []
+        while not self.qg.empty():
+            _, data, _ = self.qg.get_nowait()
+            if HEADER.unpack_from(data)[2] == DATAGRAM: frames.append(data[HEADER.size:])
+        self.assertEqual(frames, [bytes([n]) for n in range(32)])
+
     def test_arbitrary_port_and_unknown_peer_rejected(self):
         self.host.receive(99, HEADER.pack(MAGIC, b"s"*16, OPEN, 1, 22), True)
         self.assertEqual(len(self.host.streams), 0)
