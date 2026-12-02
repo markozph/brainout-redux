@@ -29,7 +29,7 @@ def build(output, embedded):
             shutil.copytree(path, deps / path.name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         else:
             shutil.copy2(path, deps / path.name)
-    for name in ("direct_probe.py", "start_probe.py", "check_probe.py", "README.txt", "requirements-lock.txt"):
+    for name in ("direct_probe.py", "signal_client.py", "signaling.json", "start_probe.py", "check_probe.py", "README.txt", "requirements-lock.txt"):
         shutil.copy2(source / name, output / name)
     (output / "START.bat").write_bytes(
         b'@echo off\r\nchcp 65001 >nul\r\ncd /d "%~dp0"\r\n"%~dp0python\\python.exe" "%~dp0start_probe.py"\r\npause\r\n')

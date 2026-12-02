@@ -19,7 +19,7 @@ from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSession
 PROTOCOL = "brainout-direct-probe/2"
 STUN = "stun:stun.cloudflare.com:3478"
 MAX_SIGNAL = 64 * 1024
-BUILD = "20261202-diagnostics-1"
+BUILD = "20261202-room-1"
 
 
 def write_json(path, value):
