@@ -1,11 +1,15 @@
 ﻿# BrainOut Redux — markozph. Read-only diagnostics; writes only its JSON report.
 $ErrorActionPreference = 'Stop'
 $report = [ordered]@{
-    build = '20261202-network-check-1'
+    build = '20261202-network-check-2'
     collected_utc = [DateTime]::UtcNow.ToString('o')
     administrator = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     changes_made = $false
     errors = @()
+}
+if (-not $report.administrator) {
+    Write-Host 'Administrator access is required. Run START-NETWORK-CHECK.bat and accept the Windows prompt.'
+    exit 1
 }
 function Read-Section($Name, [scriptblock]$Read) {
     try { $report[$Name] = @(& $Read) }
