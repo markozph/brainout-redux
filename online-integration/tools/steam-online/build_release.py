@@ -7,7 +7,8 @@ import shutil
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT/'build/release-v0.2-corrected'
+VERSION = 'v1.2.1'
+OUT = ROOT/('build/release-'+VERSION)
 BASE = ROOT/'build/release-v0.1/BrainOut-v0.1-Windows.zip'
 LIVE = ROOT.parent/'BrainOut-dev'
 GAME = OUT/'game'
@@ -41,7 +42,7 @@ def stage():
         dest = GAME/rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         if rel == '.brainout-release':
-            dest.write_text('v0.2', encoding='ascii')
+            dest.write_text(VERSION, encoding='ascii')
         else:
             assert source.is_file(), 'Missing current runtime file: '+rel
             shutil.copy2(source, dest)
@@ -65,7 +66,7 @@ def stage():
 
 def archive():
     files = json.loads((OUT/'runtime-snapshot.json').read_text())['files']
-    path = OUT/'BrainOut-v0.2-Windows.zip'
+    path = OUT/('BrainOut-'+VERSION+'-Windows.zip')
     changed = []
     with zipfile.ZipFile(BASE) as before, zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as result:
         for rel, digest in sorted(files.items()):
